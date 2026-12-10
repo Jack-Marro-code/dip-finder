@@ -1,10 +1,10 @@
 # Dip Finder
 
 A private iPhone web app that tells you when stocks on your watchlist are trading **cheaper than usual**.
-All prices are **end-of-day** (last market close), refreshed every weekday evening by GitHub Actions.
+All prices are **end-of-day** (last market close), refreshed every weekday evening by GitHub Actions. Changing your watchlist or settings only saves the file; numbers update at the next scheduled run, or when you tap **Settings → Run data update now**.
 
 ## How it works
-- `scripts/update.py` runs after the close (4:30pm ET), downloads 5 years of prices, computes statistics and alerts, and saves JSON into `data/`.
+- `scripts/update.py` runs after the close (21:30 UTC: 4:30pm ET in winter, 5:30pm in summer), downloads 5 years of prices, computes statistics and alerts, and saves JSON into `data/`.
 - The phone app (`index.html`, `app.js`, `style.css`) just reads those JSON files. It is hosted free on GitHub Pages.
 - Alerts are pushed to your phone through the free **ntfy** app.
 
@@ -48,6 +48,10 @@ Settings → Appearance has five color schemes (Teal ledger, Midnight terminal, 
 | Re-arm | z > −1.0 | Signal resets so a future dip can alert again |
 | Strong | RSI(14) ≤ 30 | The drop happened fast |
 | Signals | 50, 100, 200-day avg, 52-week high | 20-day is shown but off for alerts |
+
+**Labels** count how many of your selected signals are at alert level: **No discount** (none), **Mild** (only some), **Broad** (2 or more and at least half), **Full** (all, with 3 or more selected). The tier shows depth.
+
+Updates ignore today's price until 4:15pm New York time, so a manual run during market hours uses the previous close.
 
 You only get an alert when a stock reaches a **new, deeper** tier. The nightly push groups everything into one message.
 

@@ -16,7 +16,16 @@ async function load(p, d) {
   try { const r = await fetch('data/' + p + '?v=' + Date.now()); if (!r.ok) throw 0; return D[p] = await r.json() }
   catch { return D[p] = d }
 }
-const base = () => Promise.all([load('watchlist.json', { tickers: [] }), load('settings.json', DEF),
+// Your own files are read straight from the repo: the GitHub Pages copy lags behind a save.
+const decode = b => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b.replace(/\s/g, '')), c => c.charCodeAt(0))));
+async function loadMine(file, d) {
+  const c = cfg();
+  if (c.token && c.owner && c.repo) {
+    try { await queue; const cur = await gh('contents/data/' + file); if (cur) return D[file] = decode(cur.content) } catch {}
+  }
+  return load(file, d);
+}
+const base = () => Promise.all([loadMine('watchlist.json', { tickers: [] }), loadMine('settings.json', DEF),
   load('summary.json', { stocks: {} }), load('indexes.json', {}), load('alerts.json', [])]);
 const settings = () => ({ ...DEF, ...D['settings.json'] });
 
@@ -29,18 +38,29 @@ function cfg() {
 async function gh(path, method = 'GET', body) {
   const c = cfg();
   if (!c.token || !c.owner || !c.repo) throw Error('Add your GitHub token, user and repo in Settings first.');
-  const r = await fetch(`https://api.github.com/repos/${c.owner}/${c.repo}/${path}`, { method, body: body && JSON.stringify(body),
+  const r = await fetch(`https://api.github.com/repos/${c.owner}/${c.repo}/${path}`, { method, body: body && JSON.stringify(body), cache: 'no-store',
     headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json' } });
   if (method === 'GET' && r.status === 404) return null;
-  if (!r.ok) throw Error(r.status === 401 ? 'GitHub token is invalid or expired.' : 'GitHub error ' + r.status);
+  if (!r.ok) throw Object.assign(Error(r.status === 401 ? 'GitHub token is invalid or expired.' : 'GitHub error ' + r.status), { status: r.status });
   return r.status === 204 ? null : r.json();
 }
-async function save(file, obj, msg) {
-  const cur = await gh('contents/data/' + file);
-  await gh('contents/data/' + file, 'PUT', { message: msg, sha: cur?.sha,
-    content: btoa(unescape(encodeURIComponent(JSON.stringify(obj, null, 2)))) });
-  D[file] = obj;
-  toast('Saved. New numbers arrive after the update runs (~2 min).');
+// Saves run one at a time, and each applies its change to the newest copy in the repo.
+let queue = Promise.resolve();
+function save(file, change, msg) {
+  const job = queue.then(async () => {
+    for (let tries = 1; ; tries++) {
+      const cur = await gh('contents/data/' + file);
+      const obj = change(cur ? decode(cur.content) : null);
+      try {
+        await gh('contents/data/' + file, 'PUT', { message: msg, sha: cur?.sha,
+          content: btoa(unescape(encodeURIComponent(JSON.stringify(obj, null, 2)))) });
+      } catch (e) { if (tries < 3 && (e.status === 409 || e.status === 422)) continue; throw e }
+      D[file] = obj;
+      return toast('Saved. Numbers update at the next scheduled run.');
+    }
+  });
+  queue = job.catch(() => {});
+  return job;
 }
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3000) }
 const SCHEMES = { teal: ['Teal ledger', '#0f766e', '#f3f5f7'], midnight: ['Midnight terminal', '#38bdf8', '#0a0f1a'], graphite: ['Graphite and amber', '#f59e0b', '#111111'],
@@ -56,10 +76,12 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', theme);
 // ---------- shared pieces ----------
 const tierBadge = t => t ? `<span class="badge t${t}">Tier ${t}</span>` : '';
 const strongBadge = s => s ? ' <span class="badge st">Strong</span>' : '';
-const asofNote = a => `<p class="mu">Prices are from the last market close${a ? ' (' + esc(a) + ')' : ''}. Not live.</p>`;
+const when = iso => iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+const asofNote = (a, up) => `<p class="mu">Prices are from the last market close${a ? ' (' + esc(a) + ')' : ''}. Not live.${up ? '<br>Last updated ' + esc(when(up)) : ''}</p>`;
 const alertRow = a => `<a class="row" href="#stock/${esc(a.ticker)}"><div class="grow">
   <b>${esc(a.ticker)}</b> ${tierBadge(a.tier)}${strongBadge(a.strong)}
-  <div class="mu">${SIG[a.signal]}: ${pc(a.gapPct)} away, z ${f2(a.z)} · ${esc(a.date)}</div>
+  <div class="mu">${SIG[a.signal]}: ${pc(a.gapPct)} away, z ${f2(a.z)}</div>
+  <div class="mu">${a.at ? 'Fired ' + esc(when(a.at)) : esc(a.date)}</div>
   ${a.ctx ? `<div class="mu">${esc(a.ctx)}</div>` : ''}</div><span class="chev">›</span></a>`;
 function collapsible(el) { el.querySelectorAll('details[data-k]').forEach(d => d.addEventListener('toggle', () => { const u = L.get('ui', {}); u[d.dataset.k] = !d.open; L.set('ui', u) })) }
 
@@ -73,7 +95,7 @@ async function dash() {
     price: (a, b) => (b.price ?? 0) - (a.price ?? 0), change: (a, b) => (a.chgPct ?? 0) - (b.chgPct ?? 0), tier: (a, b) => (b.maxTier ?? 0) - (a.maxTier ?? 0) };
   rows.sort(sorters[sort] || sorters.custom);
   const idx = D['indexes.json'];
-  V().innerHTML = `<h1>Dashboard</h1>${asofNote(s.asof)}
+  V().innerHTML = `<h1>Dashboard</h1>${asofNote(s.asof, s.updated)}
   <div class="grid three">${['S&P 500', 'Nasdaq', 'Dow'].map(k => { const x = idx[k] || {}; return `<div class="stat"><span class="mu">${k}</span>
     <b>${x.price ? Math.round(x.price).toLocaleString() : '–'}</b><span class="${cls(x.chgPct)} num" style="font-size:14px">${pc(x.chgPct)}</span></div>` }).join('')}</div>
   <details class="card" data-k="ca" ${ui.ca ? '' : 'open'}><summary><h2>New alerts <span class="badge">${act.length}</span></h2></summary>
@@ -94,39 +116,45 @@ async function dash() {
 // ---------- Watchlist ----------
 async function watch() {
   await base();
-  const wl = D['watchlist.json'];
+  const rowsHtml = () => D['watchlist.json'].tickers.map(w => `<div class="row" data-t="${esc(w.t)}"><span class="handle">≡</span>
+    <a class="grow" href="#stock/${esc(w.t)}"><b>${esc(w.t)}</b><div class="mu trunc">${esc(w.n)}</div></a>
+    <button class="del" data-del="${esc(w.t)}" aria-label="Remove ${esc(w.t)}">✕</button></div>`).join('') || '<p class="mu">Your list is empty. Search above to add a stock.</p>';
   V().innerHTML = `<h1>Watchlist</h1><p class="mu">Search by ticker or company name. Drag ≡ to reorder.</p>
   <input id="q" placeholder="Search e.g. AAPL or Apple" autocomplete="off" autocapitalize="characters" enterkeyhint="search">
   <div id="sg" class="card sugg" hidden></div>
-  <div class="card" id="list">${wl.tickers.map(w => `<div class="row" data-t="${esc(w.t)}"><span class="handle">≡</span>
-    <a class="grow" href="#stock/${esc(w.t)}"><b>${esc(w.t)}</b><div class="mu trunc">${esc(w.n)}</div></a>
-    <button class="del" data-del="${esc(w.t)}" aria-label="Remove ${esc(w.t)}">✕</button></div>`).join('') || '<p class="mu">Your list is empty. Search above to add a stock.</p>'}</div>`;
+  <div class="card" id="list">${rowsHtml()}</div>`;
+  // Redraw only the list, so a search you're typing isn't wiped when a save finishes.
+  const listEl = $('#list'), redraw = () => { listEl.innerHTML = rowsHtml() };
   const list = await load('tickers.json', []), q = $('#q'), sg = $('#sg');
   q.oninput = () => {
     const s = q.value.trim().toUpperCase(); if (!s) { sg.hidden = true; return }
     const hits = list.filter(([t]) => t.startsWith(s)).slice(0, 6);
     if (hits.length < 8) hits.push(...list.filter(([t, n]) => !t.startsWith(s) && n.toUpperCase().includes(s)).slice(0, 8 - hits.length));
     sg.hidden = false;
-    const typed = /^[A-Z]{1,5}([.-][A-Z]{1,2})?$/.test(s) && !hits.some(([t]) => t === s)
-      ? `<div class="row" data-add="${esc(s.replace('.', '-'))}" data-n=""><div class="grow"><b>Add “${esc(s)}” as typed</b><div class="mu">Not in the search list. The next update checks that it's a real ticker.</div></div><span style="color:var(--ac);font-size:24px">＋</span></div>` : '';
-    sg.innerHTML = typed + hits.map(([t, n]) => `<div class="row" data-add="${esc(t)}" data-n="${esc(n)}"><div class="grow"><b>${esc(t)}</b><div class="mu trunc">${esc(n)}</div></div><span style="color:var(--ac);font-size:24px">＋</span></div>`).join('')
-      + (hits.length ? '' : `<p class="mu">No match in the search list.${list.length ? '' : ' The list downloads during the next update (Settings → Run data update now).'}</p>`);
+    sg.innerHTML = hits.map(([t, n]) => `<div class="row" data-add="${esc(t)}" data-n="${esc(n)}"><div class="grow"><b>${esc(t)}</b><div class="mu trunc">${esc(n)}</div></div><span style="color:var(--ac);font-size:24px">＋</span></div>`).join('')
+      || `<p class="mu">No match. ${list.length ? '' : 'The ticker list appears after the first update runs.'}</p>`;
   };
-  sg.onclick = async e => {
+  const edit = async (fn, msg) => {
+    try { await save('watchlist.json', cur => ({ tickers: fn(cur?.tickers || []) }), msg) } catch (err) { toast(err.message) }
+    redraw();
+  };
+  sg.onclick = e => {
     const r = e.target.closest('[data-add]'); if (!r) return;
-    if (wl.tickers.some(w => w.t === r.dataset.add)) return toast(r.dataset.add + ' is already on your list.');
-    const next = { tickers: [...wl.tickers, { t: r.dataset.add, n: r.dataset.n }] };
-    try { await save('watchlist.json', next, 'Add ' + r.dataset.add); watch() } catch (err) { toast(err.message) }
+    const t = r.dataset.add, n = r.dataset.n;
+    if (D['watchlist.json'].tickers.some(w => w.t === t)) return toast(t + ' is already on your list.');
+    toast('Saving ' + t + '…');
+    edit(l => l.some(w => w.t === t) ? l : [...l, { t, n }], 'Add ' + t);
   };
-  $('#list').onclick = async e => {
+  listEl.onclick = e => {
     const b = e.target.closest('[data-del]'); if (!b) return;
     if (b.dataset.armed !== '1') { b.dataset.armed = '1'; b.textContent = 'Remove?'; b.style.fontSize = '14px'; return }  // tap twice to confirm
-    try { await save('watchlist.json', { tickers: wl.tickers.filter(w => w.t !== b.dataset.del) }, 'Remove ' + b.dataset.del); watch() } catch (err) { toast(err.message) }
+    const t = b.dataset.del;
+    edit(l => l.filter(w => w.t !== t), 'Remove ' + t);
   };
-  dragList($('#list'), async order => {
-    if (order.join() === wl.tickers.map(w => w.t).join()) return;
-    const by = Object.fromEntries(wl.tickers.map(w => [w.t, w]));
-    try { await save('watchlist.json', { tickers: order.map(t => by[t]) }, 'Reorder watchlist') } catch (err) { toast(err.message); watch() }
+  dragList(listEl, order => {
+    if (order.join() === D['watchlist.json'].tickers.map(w => w.t).join()) return;
+    const pos = w => { const i = order.indexOf(w.t); return i < 0 ? order.length : i };
+    edit(l => [...l].sort((x, y) => pos(x) - pos(y)), 'Reorder watchlist');
   });
 }
 // Touch-friendly drag (iOS Safari doesn't support HTML5 drag-and-drop)
@@ -198,7 +226,7 @@ async function settingsView() {
     if (tiers.some(isNaN) || !(tiers[0] > tiers[1] && tiers[1] > tiers[2] && tiers[0] < 0)) return toast('Tiers must be negative and get deeper: e.g. −1.5, −2, −2.5.');
     if (isNaN(rearm) || rearm <= tiers[0]) return toast('Re-arm level must be above Tier 1 (e.g. −1.0).');
     const signals = [...V().querySelectorAll('[data-sig]:checked')].map(x => x.dataset.sig);
-    try { await save('settings.json', { tiers, rearm, rsiStrong, signals, notify: $('#nm').value }, 'Update alert settings') } catch (e) { toast(e.message) }
+    try { const next = { tiers, rearm, rsiStrong, signals, notify: $('#nm').value }; await save('settings.json', () => next, 'Update alert settings') } catch (e) { toast(e.message) }
   };
   $('#run').onclick = async () => { try { await gh('actions/workflows/nightly.yml/dispatches', 'POST', { ref: 'main' }); toast('Update started. Refresh in ~2 minutes.') } catch (e) { toast(e.message) } };
 }
@@ -316,7 +344,8 @@ function tiles(a, s) {
 async function stock(t) {
   await base();
   const s = settings(); let a;
-  try { const r = await fetch(`data/stocks/${encodeURIComponent(t)}.json?v=${Date.now()}`); if (!r.ok) throw 0; a = await r.json() }
+  try { if (D['watchlist.json'].tickers.some(w => w.t === t) && !D['summary.json'].stocks?.[t]) throw 0;
+    const r = await fetch(`data/stocks/${encodeURIComponent(t)}.json?v=${Date.now()}`); if (!r.ok) throw 0; a = await r.json() }
   catch { V().innerHTML = `<h1>${esc(t)}</h1><div class="card">No data yet for ${esc(t)}. It appears after the next update runs (Settings → Run data update now).</div>`; return }
   const pos = v => ((v - a.lo52) / ((a.hi52 - a.lo52) || 1) * 100).toFixed(1) + '%';
   const enabled = s.signals.filter(k => a.sig[k]), T = tiles(a, s);
@@ -324,12 +353,12 @@ async function stock(t) {
   V().innerHTML = `<p style="margin:8px 0 0"><a href="#dash" style="color:var(--ac)">‹ Dashboard</a></p>
   <h1>${esc(t)}</h1><div class="mu">${esc(a.name)}</div>
   <p style="margin:6px 0 0"><span style="font-size:28px;font-weight:600" class="num">${usd(a.price)}</span>
-  <span class="${cls(a.chg)} num"> ${a.chg > 0 ? '+' : ''}${f2(a.chg)} (${pc(a.chgPct)})</span></p>${asofNote(a.asof)}
+  <span class="${cls(a.chg)} num"> ${a.chg > 0 ? '+' : ''}${f2(a.chg)} (${pc(a.chgPct)})</span></p>${asofNote(a.asof, a.updated)}
 
   <div class="card"><h2>${esc(a.label)} ${tierBadge(a.maxTier)}${strongBadge(a.strong && a.maxTier)}</h2>
     <div class="ctx"><b>${a.fired.length} of ${enabled.length}</b> alert signals are at alert level${a.fired.length ? ': ' + a.fired.map(k => SIG[k]).join(', ') : ''}.
     <div class="mu">${esc(a.labelDesc)}</div></div>${a.market ? `<p class="mu">${esc(a.market)}</p>` : ''}
-    <details class="ex"><summary>How to read this</summary><p>1 signal = short dip (only one time frame looks cheap). 2–3 = correction (several time frames agree). All of them = deep selloff. "Market-wide weakness" means the S&amp;P 500 is also below its 50-day average, so the whole market is down, not just this stock. Strong means RSI is ${s.rsiStrong} or lower: the drop happened fast. A discount is a prompt to look closer, not a signal to buy.</p></details></div>
+    <details class="ex"><summary>How to read this</summary><p>The label counts how many of your alert signals are at alert level. Mild discount = only some of them. Broad discount = at least half (and 2 or more). Full discount = all of them (3 or more selected). The tier shows how deep the discount is. "Market-wide weakness" means the S&amp;P 500 is also below its 50-day average, so the whole market is down, not just this stock. Strong means RSI is ${s.rsiStrong} or lower: the drop happened fast. A discount is a prompt to look closer, not a signal to buy.</p></details></div>
 
   <div class="card"><h2>52-week range</h2>
     <div class="bar"><div class="fill" style="width:${pos(a.price)}"></div>

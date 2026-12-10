@@ -8,6 +8,8 @@ Runs after market close (GitHub Actions). For every ticker in data/watchlist.jso
 Run locally with:  python scripts/update.py
 """
 import json, math, os
+from datetime import datetime, time, timezone
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 import requests
@@ -49,8 +51,16 @@ S.update(load("settings.json", {}))
 TIERS = sorted(S["tiers"], reverse=True)          # e.g. [-1.5, -2.0, -2.5]
 
 
+def finished_days(c, now=None):
+    """Drop today's price until the market has closed (4:15pm New York, allowing for late data)."""
+    now = now or datetime.now(ZoneInfo("America/New_York"))
+    if len(c) and c.index[-1].date() == now.date() and now.time() < time(16, 15):
+        return c.iloc[:-1]
+    return c
+
+
 def closes(symbol, period="5y"):
-    return yf.Ticker(symbol).history(period=period, auto_adjust=True)["Close"].dropna()
+    return finished_days(yf.Ticker(symbol).history(period=period, auto_adjust=True)["Close"].dropna())
 
 
 def rsi(c, n=14):
@@ -70,13 +80,14 @@ def zinfo(gap, window):
 
 
 def context(n_fired, n_enabled):
+    """Label by how many of your signals are at alert level (depth is shown separately as the tier)."""
     if n_fired == 0:
-        return "Normal range", "No signal is at alert level."
-    if n_fired == 1:
-        return "Short dip", "Only one time frame looks cheap: usually a modest, short pullback."
-    if n_fired < n_enabled or n_enabled < 4:
-        return "Correction", "Several time frames agree: a multi-week pullback."
-    return "Deep selloff", "Every signal agrees: cheap on short and long time frames."
+        return "No discount", "None of your signals are unusually low."
+    if n_fired == n_enabled and n_enabled >= 3:
+        return "Full discount", "Cheaper than usual on every measure you track."
+    if n_fired >= 2 and n_fired * 2 >= n_enabled:
+        return "Broad discount", "Cheaper than usual on at least half of your measures."
+    return "Mild discount", "Cheaper than usual on only some of your measures."
 
 
 WINDOWS = {"1M": 21, "3M": 63, "6M": 126, "1Y": 252, "5Y": 1260}
@@ -173,55 +184,36 @@ def market():
 
 
 def ticker_list():
-    """All US stocks and ETFs with names, for search autocomplete. Tries two free sources."""
-    import re
-    rows = {}
-    ok = re.compile(r"^[A-Z]{1,5}([.-][A-Z])?$")      # skips test issues, warrants, preferreds
-    try:   # 1) Nasdaq symbol directory: every US-listed stock and ETF (NYSE, Nasdaq, etc.)
-        res = requests.get("https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt", timeout=30,
-                           headers={"User-Agent": "Mozilla/5.0 (DipFinder personal app)"})
-        res.raise_for_status()
-        for line in res.text.splitlines()[1:]:
-            f = line.split("|")
-            if len(f) > 7 and f[7] == "N" and ok.match(f[1]):
-                rows[f[1].replace(".", "-")] = f[2].split(" - ")[0].strip()
-        print("nasdaq symbol list:", len(rows))
+    """All US tickers + names from the SEC, used for search autocomplete."""
+    try:
+        res = requests.get("https://www.sec.gov/files/company_tickers.json",
+                           headers={"User-Agent": "DipFinder personal app (github actions)"}, timeout=30)
+        rows = sorted({(v["ticker"], v["title"]) for v in res.json().values()})
+        save("tickers.json", [[t, n] for t, n in rows])
     except Exception as e:
-        print("nasdaq symbol list failed:", e)
-    try:   # 2) SEC company list (needs a contact email in the User-Agent or it is refused)
-        ua = os.environ.get("SEC_CONTACT") or "DipFinder dipfinder-app@users.noreply.github.com"
-        res = requests.get("https://www.sec.gov/files/company_tickers.json", timeout=30, headers={"User-Agent": ua})
-        res.raise_for_status()
-        for v in res.json().values():
-            rows.setdefault(v["ticker"].upper(), v["title"])
-        print("after SEC list:", len(rows))
-    except Exception as e:
-        print("SEC list failed:", e)
-    if len(rows) > 1000:          # never overwrite a good list with a broken one
-        save("tickers.json", sorted([t, n] for t, n in rows.items()))
-        print("tickers saved:", len(rows))
-    else:
-        print("ticker list NOT saved: too few symbols downloaded")
+        print("ticker list failed", e)
 
 
-def notify(new_alerts):
+def notify(new_alerts, summary):
     topic = os.environ.get("NTFY_TOPIC")
     mode = S.get("notify", "all")
     keep = [a for a in new_alerts if mode == "all" or (mode == "tier2" and a["tier"] >= 2)
             or (mode == "strong" and a["strong"])]
     if not topic or not keep:
         return
-    by = {}
-    for a in keep:
-        by.setdefault(a["ticker"], []).append(a)
+    # One line per stock, deepest discount first.
+    tickers = sorted({a["ticker"] for a in keep}, key=lambda t: (-summary[t]["maxTier"], t))
     lines = []
-    for t, items in by.items():
-        parts = ", ".join(f"T{a['tier']} {SIGNAL_NAMES[a['signal']]}" for a in items)
-        strong = " (Strong)" if any(a["strong"] for a in items) else ""
-        lines.append(f"{t}: {parts}{strong} - {items[0]['label']}")
+    for t in tickers[:8]:
+        x = summary[t]
+        fast = ", fast drop" if x["strong"] else ""
+        lines.append(f"{t} ${x['price']:,.2f} ({x['chgPct']:+.1f}%): {x['label']}, Tier {x['maxTier']}{fast}")
+    if len(tickers) > 8:
+        lines.append(f"+{len(tickers) - 8} more in the app")
     high = any(a["tier"] >= 3 or a["strong"] for a in keep)
+    title = f"{len(tickers)} new discount alert{'s' if len(tickers) > 1 else ''}"
     requests.post(f"https://ntfy.sh/{topic}", data="\n".join(lines).encode("utf-8"), timeout=20, headers={
-        "Title": f"{len(by)} stock(s) trading at a discount", "Priority": "high" if high else "default",
+        "Title": title, "Priority": "high" if high else "default",
         "Tags": "chart_with_downwards_trend", "Click": os.environ.get("APP_URL", "")})
 
 
@@ -231,11 +223,11 @@ def main():
     state, alerts = load("alert_state.json", {}), load("alerts.json", [])
     known = {a["id"] for a in alerts}
     spx, spx_c = market()
-    tk = os.path.join(DATA, "tickers.json")
-    if not os.path.exists(tk) or os.path.getsize(tk) < 10000 or pd.Timestamp.today().weekday() == 0:
+    if not os.path.exists(os.path.join(DATA, "tickers.json")) or pd.Timestamp.today().weekday() == 0:
         ticker_list()
 
     summary, new = {}, []
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")   # the app shows this in your local time
     for t in watch:
         try:
             c = closes(t)
@@ -255,7 +247,7 @@ def main():
             mkt = (f" Market: S&P 500 {spx['chgPct']:+.1f}% today and "
                    f"{'also below' if spx['vs50'] < 0 else 'above'} its 50-day avg"
                    f"{' (market-wide weakness)' if spx['vs50'] < 0 else ' (stock-specific dip)'}.")
-        a.update(name=names.get(t, ""), fired=fired, label=label, labelDesc=desc, strong=strong, market=mkt.strip())
+        a.update(name=names.get(t, ""), fired=fired, label=label, labelDesc=desc, strong=strong, market=mkt.strip(), updated=now)
         st = state.setdefault(t, {})
         levels = {}
         for k in enabled:
@@ -270,7 +262,7 @@ def main():
                 st[k] = lvl                                # new, deeper tier: alert
                 aid = f"{c.index[-1].date()}-{t}-{k}-{lvl}"
                 if aid not in known:
-                    new.append({"id": aid, "date": c.index[-1].strftime("%Y-%m-%d"), "ticker": t,
+                    new.append({"id": aid, "at": now, "date": c.index[-1].strftime("%Y-%m-%d"), "ticker": t,
                                 "signal": k, "tier": lvl, "z": a["sig"][k]["z"], "gapPct": a["sig"][k]["gap"],
                                 "strong": strong, "rsi": a["rsi"], "label": label,
                                 "ctx": f"{label}: {len(fired)} of {len(enabled)} signals at alert level.{mkt}"})
@@ -279,11 +271,11 @@ def main():
         summary[t] = {k: a[k] for k in ("name", "price", "chg", "chgPct", "asof", "maxTier", "strong", "label")}
 
     asof = next(iter(summary.values()))["asof"] if summary else None
-    save("summary.json", {"asof": asof, "stocks": summary})
+    save("summary.json", {"asof": asof, "updated": now, "stocks": summary})
     save("alert_state.json", state)
     save("alerts.json", (new + alerts)[:3000])
     print(f"{len(summary)} stocks updated, {len(new)} new alerts")
-    notify(new)
+    notify(new, summary)
 
 
 if __name__ == "__main__":

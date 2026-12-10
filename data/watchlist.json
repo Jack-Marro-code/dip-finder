@@ -9,12 +9,20 @@
       "n": "Schwab U.S. Large-Cap Growth ETF"
     },
     {
+      "t": "AAPL",
+      "n": "Apple Inc."
+    },
+    {
       "t": "MSFT",
       "n": "Microsoft Corp"
     },
     {
       "t": "KO",
       "n": "Coca-Cola Co"
+    },
+    {
+      "t": "ASML",
+      "n": "ASML Holding N.V."
     }
   ]
 }

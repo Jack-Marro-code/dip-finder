@@ -1,0 +1,29 @@
+name: nightly
+on:
+  schedule:
+    - cron: '30 21 * * 1-5'   # 21:30 UTC = 4:30pm ET (5:30pm in winter), weekdays
+  workflow_dispatch:          # lets you run it by hand (and from the app's Settings)
+  push:
+    paths: ['data/watchlist.json', 'data/settings.json']   # refresh when you edit your list
+permissions:
+  contents: write
+concurrency: nightly
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -r scripts/requirements.txt
+      - run: python scripts/update.py
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          APP_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+      - name: Commit data
+        run: |
+          git config user.name "dip-finder-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data
+          git commit -m "Data update $(date -u +%F)" || exit 0
+          git pull --rebase && git push

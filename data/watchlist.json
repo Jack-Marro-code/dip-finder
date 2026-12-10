@@ -5,6 +5,10 @@
       "n": "Vanguard S&P 500 ETF"
     },
     {
+      "t": "SCHG",
+      "n": "Schwab U.S. Large-Cap Growth ETF"
+    },
+    {
       "t": "AAPL",
       "n": "Apple Inc."
     },
@@ -15,10 +19,6 @@
     {
       "t": "KO",
       "n": "Coca-Cola Co"
-    },
-    {
-      "t": "SCHG",
-      "n": "Schwab U.S. Large-Cap Growth ETF"
     }
   ]
 }

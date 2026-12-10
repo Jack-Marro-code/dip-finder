@@ -9,18 +9,6 @@
       "n": "Schwab U.S. Large-Cap Growth ETF"
     },
     {
-      "t": "AAPL",
-      "n": "Apple Inc."
-    },
-    {
-      "t": "MSFT",
-      "n": "Microsoft Corp"
-    },
-    {
-      "t": "KO",
-      "n": "Coca-Cola Co"
-    },
-    {
       "t": "SCHD",
       "n": "Schwab US Dividend Equity ETF"
     },
@@ -29,8 +17,24 @@
       "n": "Amazon.com, Inc."
     },
     {
+      "t": "MSFT",
+      "n": "Microsoft Corp"
+    },
+    {
       "t": "ASML",
       "n": "ASML Holding N.V."
+    },
+    {
+      "t": "INTC",
+      "n": "Intel Corporation"
+    },
+    {
+      "t": "NVDA",
+      "n": "NVIDIA Corporation"
+    },
+    {
+      "t": "KO",
+      "n": "Coca-Cola Co"
     }
   ]
 }

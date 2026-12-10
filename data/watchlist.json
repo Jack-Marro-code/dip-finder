@@ -35,6 +35,10 @@
     {
       "t": "INTC",
       "n": "Intel Corporation"
+    },
+    {
+      "t": "NVDA",
+      "n": "NVIDIA Corporation"
     }
   ]
 }

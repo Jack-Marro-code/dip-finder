@@ -25,16 +25,16 @@
       "n": "ASML Holding N.V."
     },
     {
-      "t": "INTC",
-      "n": "Intel Corporation"
-    },
-    {
       "t": "KO",
       "n": "Coca-Cola Co"
     },
     {
       "t": "NVDA",
       "n": "NVIDIA Corporation"
+    },
+    {
+      "t": "INTC",
+      "n": "Intel Corporation"
     }
   ]
 }

@@ -1,1 +1,20 @@
-{"tickers":[{"t":"AAPL","n":"Apple Inc."},{"t":"MSFT","n":"Microsoft Corp"},{"t":"KO","n":"Coca-Cola Co"}]}
+{
+  "tickers": [
+    {
+      "t": "AAPL",
+      "n": "Apple Inc."
+    },
+    {
+      "t": "MSFT",
+      "n": "Microsoft Corp"
+    },
+    {
+      "t": "KO",
+      "n": "Coca-Cola Co"
+    },
+    {
+      "t": "VOO",
+      "n": "Vanguard S&P 500 ETF"
+    }
+  ]
+}

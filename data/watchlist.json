@@ -1,6 +1,10 @@
 {
   "tickers": [
     {
+      "t": "VOO",
+      "n": "Vanguard S&P 500 ETF"
+    },
+    {
       "t": "AAPL",
       "n": "Apple Inc."
     },
@@ -11,10 +15,6 @@
     {
       "t": "KO",
       "n": "Coca-Cola Co"
-    },
-    {
-      "t": "VOO",
-      "n": "Vanguard S&P 500 ETF"
     }
   ]
 }
